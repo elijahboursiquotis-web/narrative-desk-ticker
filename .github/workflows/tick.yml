@@ -1,0 +1,35 @@
+name: narrative-desk-tick
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: narrative-desk-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Trigger monitor tick
+        env:
+          APP_TOKEN: ${{ secrets.GROK_APP_TOKEN }}
+          TICK_SECRET: ${{ secrets.TICK_SECRET }}
+        run: |
+          if [ -z "$APP_TOKEN" ] || [ -z "$TICK_SECRET" ]; then
+            echo "Secrets not set yet; skipping."
+            exit 0
+          fi
+          # Only the HTTP status is printed: public repo logs are public.
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-redirs 0 --max-time 60 \
+            -X POST \
+            -H "x-cursor-app-token: ${APP_TOKEN}" \
+            -H "Authorization: Bearer ${TICK_SECRET}" \
+            https://narrative-desk-6539.apps.grok.bot/api/monitor/tick)
+          echo "Tick HTTP status: ${code}"
+          [ "${code}" -ge 200 ] && [ "${code}" -lt 300 ]
