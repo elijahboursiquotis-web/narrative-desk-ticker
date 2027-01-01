@@ -1,8 +1,16 @@
 name: narrative-desk-tick
 
+# GitHub schedule triggers are best-effort: they can throttle, skip, or delay
+# cron jobs (especially */5). Staggered crons + one retry reduce miss windows;
+# the Narrative Desk app also self-heals the daily batch on owner page loads.
 on:
   schedule:
+    # Primary cadence (~every 5 minutes when GitHub runs it).
     - cron: "*/5 * * * *"
+    # Offset cadence: catch minutes the primary schedule skipped.
+    - cron: "2-59/10 * * * *"
+    # Extra mid-hour nudge after the 8:00 AM ET daily window opens (13:00–18:00 UTC).
+    - cron: "7,17,27,37,47,57 13-18 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -14,22 +22,34 @@ concurrency:
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
       - name: Trigger monitor tick
         env:
           APP_TOKEN: ${{ secrets.GROK_APP_TOKEN }}
           TICK_SECRET: ${{ secrets.TICK_SECRET }}
         run: |
-          if [ -z "$APP_TOKEN" ] || [ -z "$TICK_SECRET" ]; then
+          set -euo pipefail
+          if [ -z "${APP_TOKEN:-}" ] || [ -z "${TICK_SECRET:-}" ]; then
             echo "Secrets not set yet; skipping."
             exit 0
           fi
           # Only the HTTP status is printed: public repo logs are public.
-          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-redirs 0 --max-time 60 \
-            -X POST \
-            -H "x-cursor-app-token: ${APP_TOKEN}" \
-            -H "Authorization: Bearer ${TICK_SECRET}" \
-            https://narrative-desk-6539.apps.grok.bot/api/monitor/tick)
+          # 03:38Z Jan 1 failure was HTTP 502 (cold/proxy); retry once after a short wait.
+          tick_once() {
+            curl -sS -o /dev/null -w '%{http_code}' --max-redirs 0 --max-time 60 \
+              -X POST \
+              -H "x-cursor-app-token: ${APP_TOKEN}" \
+              -H "Authorization: Bearer ${TICK_SECRET}" \
+              https://narrative-desk-6539.apps.grok.bot/api/monitor/tick
+          }
+          code="$(tick_once || true)"
           echo "Tick HTTP status: ${code}"
+          if [ "${code}" -ge 200 ] && [ "${code}" -lt 300 ]; then
+            exit 0
+          fi
+          echo "Non-2xx; waiting 20s then retrying once…"
+          sleep 20
+          code="$(tick_once || true)"
+          echo "Tick HTTP status (retry): ${code}"
           [ "${code}" -ge 200 ] && [ "${code}" -lt 300 ]
